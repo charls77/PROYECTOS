@@ -1,2 +1,2 @@
 # PROYECTOS
-compilación de proyectos
+Compendio de proyectos 
