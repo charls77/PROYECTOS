@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Subidor de Fotos</title>
+  <style>
+    * { box-sizing: border-box; font-family: Arial, sans-serif; }
+    body { margin: 0; padding: 14px; background: #fdf7fb; color: #1f2937; font-size: 13px; }
+    .card { background: #ffffff; border: 1px solid #f3d1e6; border-radius: 12px; padding: 12px; margin-bottom: 12px; }
+    .badge-active { background: #7a005d; color: #fff; padding: 4px 8px; border-radius: 6px; font-weight: bold; font-size: 12px; display: block; margin-top: 6px; }
+    label { display: block; font-weight: bold; color: #7a005d; margin-bottom: 4px; margin-top: 8px; font-size: 12px; }
+    select, input[type="text"], input[type="file"] {
+      width: 100%; padding: 8px; border: 1px solid #e5b8d5; border-radius: 8px; background: #fff; font-size: 12px;
+    }
+    .batch-item { border: 1px solid #f5d8ea; background: #fffafd; border-radius: 10px; padding: 10px; margin-top: 10px; }
+    .batch-header { display: flex; align-items: center; gap: 10px; }
+    .thumb-preview { width: 52px; height: 52px; object-fit: cover; border-radius: 8px; border: 1px solid #e5b8d5; flex-shrink: 0; }
+    .file-title { font-weight: bold; font-size: 12px; color: #111827; word-break: break-all; flex: 1; }
+    .btn-quitar { border: none; background: transparent; color: #b3095b; font-size: 16px; font-weight: bold; cursor: pointer; padding: 0 4px; }
+    .btn-primary {
+      width: 100%; padding: 11px; border: none; border-radius: 10px;
+      background: #b3095b; color: #fff; font-weight: bold; font-size: 13px; cursor: pointer; margin-top: 10px;
+    }
+    .btn-primary:hover { background: #7a005d; }
+    .btn-primary:disabled { background: #d1a3b8; cursor: not-allowed; }
+    .btn-secondary {
+      width: 100%; padding: 7px; border: 1px solid #7a005d; border-radius: 8px;
+      background: #fff; color: #7a005d; font-weight: bold; font-size: 12px; cursor: pointer; margin-top: 6px;
+    }
+    .status-msg { margin-top: 10px; padding: 10px; border-radius: 8px; font-size: 12px; line-height: 1.4; display: none; }
+    .ok { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; display: block; }
+    .err { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; display: block; }
+    .hint { color: #6b7280; font-size: 12px; margin-top: 8px; }
+  </style>
+</head>
+<body>
+
+  <div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <strong style="color:#7a005d;">Fila Activa Detectada</strong>
+      <button type="button" class="btn-secondary" style="width:auto; margin:0; padding:4px 8px;" onclick="cargarDatosIniciales()">↻ Actualizar</button>
+    </div>
+    <div id="confirmacionActiva" class="badge-active">Subiendo para: Cargando...</div>
+    <button type="button" class="btn-secondary" onclick="aplicarFilaActivaATodos()">Asignar fila activa a todas las fotos</button>
+  </div>
+
+  <div class="card">
+    <label for="fileInput">Elegir fotos de la galería (lote)</label>
+    <input id="fileInput" type="file" accept="image/*" multiple onchange="procesarArchivosSeleccionados(this)">
+
+    <label for="camInput">Tomar foto con la cámara</label>
+    <input id="camInput" type="file" accept="image/*" capture="environment" onchange="procesarArchivosSeleccionados(this)">
+
+    <div id="listaLote"></div>
+
+    <button id="btnSubir" type="button" class="btn-primary" onclick="subirLote()" disabled>
+      Subir Fotos a Drive
+    </button>
+
+    <div id="resultadoBox" class="status-msg"></div>
+  </div>
+
+  <script>
+    var datosIniciales = {
+      activeRow: 2,
+      defaultRow: 2,
+      activeProductName: '',
+      productos: []
+    };
+    var colaArchivos = [];
+    var secuenciaId = 0;
+
+    function filaPorDefecto() {
+      return datosIniciales.defaultRow || datosIniciales.activeRow || 2;
+    }
+
+    function cargarDatosIniciales() {
+      document.getElementById('confirmacionActiva').textContent = 'Subiendo para: Consultando hoja...';
+      google.script.run
+        .withSuccessHandler(function(res) {
+          datosIniciales = res || { activeRow: 2, defaultRow: 2, activeProductName: '', productos: [] };
+          var nombre = datosIniciales.activeProductName;
+          document.getElementById('confirmacionActiva').textContent =
+            'Subiendo para: ' + nombre + (nombre.indexOf('Abrí') === 0 ? '' : ' (Fila ' + datosIniciales.activeRow + ')');
+          renderizarCola();
+        })
+        .withFailureHandler(function(err) {
+          document.getElementById('confirmacionActiva').textContent =
+            'Error al leer fila activa: ' + (err.message || err);
+        })
+        .getSidebarInitData();
+    }
+
+    // Reduce la foto a un máximo de lado (px) y la devuelve como dataURL JPEG
+    function reducirImagen(file, maxLado, calidad, cb) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function() {
+        var esc = Math.min(1, maxLado / Math.max(img.width, img.height));
+        var c = document.createElement('canvas');
+        c.width = Math.round(img.width * esc);
+        c.height = Math.round(img.height * esc);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        cb(c.toDataURL('image/jpeg', calidad));
+      };
+      img.onerror = function() {
+        URL.revokeObjectURL(url);
+        var r = new FileReader();
+        r.onload = function(e) { cb(e.target.result); };
+        r.readAsDataURL(file);
+      };
+      img.src = url;
+    }
+
+    function procesarArchivosSeleccionados(input) {
+      var files = input.files;
+      if (!files || !files.length) return;
+
+      var pendientes = files.length;
+
+      for (var i = 0; i < files.length; i++) {
+        (function(file) {
+          var miId = secuenciaId++;
+          reducirImagen(file, 1200, 0.82, function(dataUrl) {
+            var partes = dataUrl.split(',');
+            var base64 = partes.length > 1 ? partes[1] : '';
+
+            colaArchivos.push({
+              id: miId,
+              fileName: file.name.replace(/\.[^.]+$/, '') + '.jpg',
+              mimeType: 'image/jpeg',
+              base64Data: base64,
+              previewUrl: dataUrl,
+              selectedRow: filaPorDefecto(),
+              selectedSlotIndex: 0,
+              customColor: '',
+              auto: true
+            });
+
+            pendientes--;
+            if (pendientes === 0) {
+              colaArchivos.sort(function(a, b) { return a.id - b.id; });
+              asignarSlotsAutomaticos();
+              renderizarCola();
+              input.value = '';
+            }
+          });
+        })(files[i]);
+      }
+    }
+
+    function obtenerProductoPorFila(rowNum) {
+      var prods = datosIniciales.productos || [];
+      for (var i = 0; i < prods.length; i++) {
+        if (Number(prods[i].row) === Number(rowNum)) {
+          return prods[i];
+        }
+      }
+      return null;
+    }
+
+    function slotsDeFila(rowNum) {
+      var prodObj = obtenerProductoPorFila(rowNum);
+      if (prodObj && prodObj.slots && prodObj.slots.length) return prodObj.slots;
+      return [{ colorCol: 11, imgCol: 12, hasImg: false, label: 'Principal (Col L)' }];
+    }
+
+    function primerSlotVacio(rowNum) {
+      var slots = slotsDeFila(rowNum);
+      for (var s = 0; s < slots.length; s++) {
+        if (!slots[s].hasImg) return s;
+      }
+      return 0;
+    }
+
+    // Reparte las fotos nuevas de un mismo producto en slots distintos (primero los vacíos)
+    function asignarSlotsAutomaticos() {
+      var usados = {};
+      var i, key;
+
+      for (i = 0; i < colaArchivos.length; i++) {
+        if (!colaArchivos[i].auto) {
+          key = String(colaArchivos[i].selectedRow);
+          usados[key] = usados[key] || {};
+          usados[key][colaArchivos[i].selectedSlotIndex] = true;
+        }
+      }
+
+      for (i = 0; i < colaArchivos.length; i++) {
+        var item = colaArchivos[i];
+        if (!item.auto) continue;
+
+        key = String(item.selectedRow);
+        usados[key] = usados[key] || {};
+        var slots = slotsDeFila(item.selectedRow);
+        var elegido = -1;
+        var s;
+
+        for (s = 0; s < slots.length; s++) {
+          if (!usados[key][s] && !slots[s].hasImg) { elegido = s; break; }
+        }
+        if (elegido < 0) {
+          for (s = 0; s < slots.length; s++) {
+            if (!usados[key][s]) { elegido = s; break; }
+          }
+        }
+        if (elegido < 0) elegido = 0;
+
+        usados[key][elegido] = true;
+        item.selectedSlotIndex = elegido;
+        item.auto = false;
+      }
+    }
+
+    function renderizarCola() {
+      var contenedor = document.getElementById('listaLote');
+      var btnSubir = document.getElementById('btnSubir');
+
+      if (!colaArchivos.length) {
+        contenedor.innerHTML = '<p class="hint">Elegí una o varias imágenes para asignarlas a cada producto.</p>';
+        btnSubir.disabled = true;
+        return;
+      }
+
+      btnSubir.disabled = false;
+      var prods = datosIniciales.productos || [];
+      var html = '';
+
+      for (var i = 0; i < colaArchivos.length; i++) {
+        var item = colaArchivos[i];
+        var opcionesProd = '';
+
+        for (var p = 0; p < prods.length; p++) {
+          var sel = Number(prods[p].row) === Number(item.selectedRow) ? ' selected' : '';
+          opcionesProd += '<option value="' + prods[p].row + '"' + sel + '>Fila ' + prods[p].row + ' — ' + escapeTxt(prods[p].nombre) + '</option>';
+        }
+
+        var slots = slotsDeFila(item.selectedRow);
+        if (item.selectedSlotIndex >= slots.length) {
+          item.selectedSlotIndex = 0;
+        }
+
+        var opcionesSlot = '';
+        for (var s = 0; s < slots.length; s++) {
+          var sSel = (s === Number(item.selectedSlotIndex)) ? ' selected' : '';
+          opcionesSlot += '<option value="' + s + '"' + sSel + '>' + escapeTxt(slots[s].label) + '</option>';
+        }
+
+        html += '<div class="batch-item">' +
+          '<div class="batch-header">' +
+            '<img src="' + item.previewUrl + '" class="thumb-preview" alt="Vista previa">' +
+            '<div class="file-title">' + escapeTxt(item.fileName) + '</div>' +
+            '<button type="button" class="btn-quitar" title="Quitar foto" onclick="quitarItem(' + i + ')">✕</button>' +
+          '</div>' +
+          '<label>Producto destino</label>' +
+          '<select onchange="cambiarProductoItem(' + i + ', this.value)">' + opcionesProd + '</select>' +
+          '<label>Columna Color / Imagen_URL</label>' +
+          '<select onchange="cambiarSlotItem(' + i + ', this.value)">' + opcionesSlot + '</select>' +
+          '<label>Nombre de color (obligatorio si el slot está vacío)</label>' +
+          '<input type="text" placeholder="Ej. Negro, Rojo, Vino..." value="' + escapeTxt(item.customColor) + '" oninput="cambiarColorItem(' + i + ', this.value)">' +
+        '</div>';
+      }
+
+      contenedor.innerHTML = html;
+    }
+
+    function quitarItem(index) {
+      colaArchivos.splice(index, 1);
+      renderizarCola();
+    }
+
+    function cambiarProductoItem(index, newRow) {
+      if (!colaArchivos[index]) return;
+      colaArchivos[index].selectedRow = parseInt(newRow, 10);
+      colaArchivos[index].selectedSlotIndex = primerSlotVacio(colaArchivos[index].selectedRow);
+      renderizarCola();
+    }
+
+    function cambiarSlotItem(index, newSlotIdx) {
+      if (!colaArchivos[index]) return;
+      colaArchivos[index].selectedSlotIndex = parseInt(newSlotIdx, 10);
+    }
+
+    function cambiarColorItem(index, val) {
+      if (!colaArchivos[index]) return;
+      colaArchivos[index].customColor = val;
+    }
+
+    function aplicarFilaActivaATodos() {
+      var targetRow = filaPorDefecto();
+      for (var i = 0; i < colaArchivos.length; i++) {
+        colaArchivos[i].selectedRow = targetRow;
+        colaArchivos[i].auto = true;
+      }
+      asignarSlotsAutomaticos();
+      renderizarCola();
+    }
+
+    function subirLote() {
+      if (!colaArchivos.length) return;
+      var btn = document.getElementById('btnSubir');
+      var box = document.getElementById('resultadoBox');
+      btn.disabled = true;
+      btn.textContent = 'Subiendo ' + colaArchivos.length + ' foto(s)...';
+      box.className = 'status-msg';
+      box.style.display = 'none';
+
+      var payload = [];
+      for (var i = 0; i < colaArchivos.length; i++) {
+        var item = colaArchivos[i];
+        var slots = slotsDeFila(item.selectedRow);
+        var slot = slots[item.selectedSlotIndex] || slots[0];
+
+        payload.push({
+          row: item.selectedRow,
+          colorCol: slot.colorCol,
+          imgCol: slot.imgCol,
+          customColor: item.customColor,
+          fileName: item.fileName,
+          mimeType: item.mimeType,
+          base64Data: item.base64Data
+        });
+      }
+
+      google.script.run
+        .withSuccessHandler(function(resList) {
+          var okCount = 0;
+          var errMsgs = [];
+          for (var i = 0; i < resList.length; i++) {
+            if (resList[i].ok) okCount++;
+            else errMsgs.push(resList[i].fileName + ': ' + resList[i].error);
+          }
+
+          btn.disabled = false;
+          btn.textContent = 'Subir Fotos a Drive';
+
+          if (errMsgs.length === 0) {
+            box.className = 'status-msg ok';
+            box.textContent = 'Listo: se subieron y guardaron ' + okCount + ' foto(s) en la hoja.';
+            colaArchivos = [];
+            document.getElementById('fileInput').value = '';
+            document.getElementById('camInput').value = '';
+            cargarDatosIniciales();
+          } else {
+            box.className = 'status-msg err';
+            box.textContent = 'Subidas: ' + okCount + '. Errores -> ' + errMsgs.join(' | ');
+          }
+        })
+        .withFailureHandler(function(err) {
+          btn.disabled = false;
+          btn.textContent = 'Subir Fotos a Drive';
+          box.className = 'status-msg err';
+          box.textContent = 'Error general: ' + (err.message || err);
+        })
+        .uploadBatchImages(payload);
+    }
+
+    function escapeTxt(str) {
+      if (!str) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    document.addEventListener('DOMContentLoaded', cargarDatosIniciales);
+  </script>
+</body>
+</html>
